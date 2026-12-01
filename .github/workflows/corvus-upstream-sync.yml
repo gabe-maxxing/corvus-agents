@@ -1,0 +1,58 @@
+name: Corvus upstream sync
+
+on:
+  schedule:
+    - cron: '21 6 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  issues: write
+
+concurrency:
+  group: corvus-upstream-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    if: github.repository == 'gabe-maxxing/corvus-agents'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+          token: ${{ secrets.UPSTREAM_SYNC_TOKEN || github.token }}
+      - name: Merge upstream
+        id: merge
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git fetch --no-tags https://github.com/pingdotgg/t3code.git main
+          if ! git merge --no-edit FETCH_HEAD; then
+            git diff --name-only --diff-filter=U > "$RUNNER_TEMP/conflicts"
+            exit 1
+          fi
+          git push origin HEAD:main
+      - name: Request conflict resolution in this fork
+        if: failure() && steps.merge.conclusion == 'failure'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh issue list --state open --search 'Corvus upstream sync needs attention in:title' --json title --jq '.[].title' |
+             grep -Fxq 'Corvus upstream sync needs attention'; then
+            exit 0
+          fi
+          {
+            echo "Inspect $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID."
+            echo
+            echo "Merge upstream/main on a branch in this fork, review changes and test before opening a PR against this fork."
+            if [[ -s "$RUNNER_TEMP/conflicts" ]]; then
+              echo
+              echo 'Conflicting paths:'
+              echo '~~~'
+              cat "$RUNNER_TEMP/conflicts"
+              echo '~~~'
+            fi
+          } > "$RUNNER_TEMP/issue.md"
+          gh issue create --title 'Corvus upstream sync needs attention' --body-file "$RUNNER_TEMP/issue.md"
